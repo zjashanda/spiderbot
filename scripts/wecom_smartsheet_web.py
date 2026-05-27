@@ -91,6 +91,141 @@ async ({tableId, viewId}) => {
 """
 
 
+SHEET_SNAPSHOT_JS = r"""
+async () => {
+  const app = window.SpreadsheetApp;
+  const workbook = app?.workbook;
+  const sheet = workbook?.activeSheet;
+  if (!app || !workbook || !sheet) throw new Error('SpreadsheetApp runtime missing');
+  const sheetId = sheet.getSheetId();
+  const rowCount = sheet.getRowCount();
+  const colCount = sheet.getColCount();
+  const values = [];
+  const nonEmpty = [];
+  const readCell = (rowIndex, colIndex) => {
+    let value = '';
+    try {
+      const cell = sheet.getCellDataAtPosition(rowIndex, colIndex);
+      value = app.e2eTools?.getCellEditValue?.(workbook, rowIndex, colIndex, sheetId, cell) ?? '';
+    } catch (e) {
+      value = '__ERR__' + (e?.message || e);
+    }
+    if (value === null || value === undefined) value = '';
+    return String(value);
+  };
+  for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+    const row = [];
+    for (let colIndex = 0; colIndex < colCount; colIndex += 1) {
+      const value = readCell(rowIndex, colIndex);
+      row.push(value);
+      if (value !== '') nonEmpty.push({rowIndex, colIndex, value});
+    }
+    values.push(row);
+  }
+  return {
+    url: location.href,
+    title: document.title,
+    capturedAt: new Date().toISOString(),
+    sheetId,
+    sheetName: sheet.getSheetName?.() ?? '',
+    rowCount,
+    colCount,
+    nonEmptyCount: nonEmpty.length,
+    lastNonEmpty: nonEmpty.slice(-20),
+    values
+  };
+}
+"""
+
+
+SHEET_SET_CELL_JS = r"""
+async ({rowIndex, colIndex, value, expectedSheetId}) => {
+  const app = window.SpreadsheetApp;
+  const workbook = app?.workbook;
+  const sheet = workbook?.activeSheet;
+  const out = {ok: false, error: null, beforeValue: null, afterValue: null, sheetId: null};
+  const readCell = () => {
+    const cell = sheet.getCellDataAtPosition(rowIndex, colIndex);
+    const text = app.e2eTools?.getCellEditValue?.(workbook, rowIndex, colIndex, sheet.getSheetId(), cell) ?? '';
+    return text === null || text === undefined ? '' : String(text);
+  };
+  const makeRange = (sheetId) => {
+    const selectionRanges = app.view?.getSelectionRanges?.() || [];
+    const RangeCtor = selectionRanges[0]?.constructor;
+    return RangeCtor ? new RangeCtor(sheetId, rowIndex, rowIndex, colIndex, colIndex)
+                     : {sheetId, startRowIndex: rowIndex, endRowIndex: rowIndex, startColIndex: colIndex, endColIndex: colIndex};
+  };
+  try {
+    if (!app || !workbook || !sheet || !app.behaviorApi?.cellApi?.setSingleValue) {
+      throw new Error('SpreadsheetApp cellApi.setSingleValue missing');
+    }
+    const sheetId = sheet.getSheetId();
+    out.sheetId = sheetId;
+    if (expectedSheetId && sheetId !== expectedSheetId) throw new Error('active sheet changed: ' + sheetId);
+    if (rowIndex < 0 || colIndex < 0 || rowIndex >= sheet.getRowCount() || colIndex >= sheet.getColCount()) {
+      throw new Error('cell out of range');
+    }
+    const range = makeRange(sheetId);
+    if (app.sheetStatus?.canEdit && app.sheetStatus.canEdit([range]) !== true) {
+      throw new Error('target cell is not editable');
+    }
+    out.beforeValue = readCell();
+    await app.behaviorApi.cellApi.setSingleValue({sheetId, rowIndex, colIndex, isChanged: true, userEnterValue: String(value)});
+    await new Promise(resolve => setTimeout(resolve, 500));
+    out.afterValue = readCell();
+    out.ok = true;
+  } catch (e) {
+    out.error = String(e?.stack || e?.message || e);
+  }
+  return out;
+}
+"""
+
+
+SHEET_CLEAR_CELL_JS = r"""
+async ({rowIndex, colIndex, expectedSheetId}) => {
+  const app = window.SpreadsheetApp;
+  const workbook = app?.workbook;
+  const sheet = workbook?.activeSheet;
+  const out = {ok: false, error: null, beforeValue: null, afterValue: null, sheetId: null, method: 'clearContent'};
+  const readCell = () => {
+    const cell = sheet.getCellDataAtPosition(rowIndex, colIndex);
+    const text = app.e2eTools?.getCellEditValue?.(workbook, rowIndex, colIndex, sheet.getSheetId(), cell) ?? '';
+    return text === null || text === undefined ? '' : String(text);
+  };
+  const makeRange = (sheetId) => {
+    const selectionRanges = app.view?.getSelectionRanges?.() || [];
+    const RangeCtor = selectionRanges[0]?.constructor;
+    return RangeCtor ? new RangeCtor(sheetId, rowIndex, rowIndex, colIndex, colIndex)
+                     : {sheetId, startRowIndex: rowIndex, endRowIndex: rowIndex, startColIndex: colIndex, endColIndex: colIndex};
+  };
+  try {
+    if (!app || !workbook || !sheet || !app.behaviorApi?.cellApi?.clearContent) {
+      throw new Error('SpreadsheetApp cellApi.clearContent missing');
+    }
+    const sheetId = sheet.getSheetId();
+    out.sheetId = sheetId;
+    if (expectedSheetId && sheetId !== expectedSheetId) throw new Error('active sheet changed: ' + sheetId);
+    if (rowIndex < 0 || colIndex < 0 || rowIndex >= sheet.getRowCount() || colIndex >= sheet.getColCount()) {
+      throw new Error('cell out of range');
+    }
+    const range = makeRange(sheetId);
+    if (app.sheetStatus?.canEdit && app.sheetStatus.canEdit([range]) !== true) {
+      throw new Error('target cell is not editable');
+    }
+    out.beforeValue = readCell();
+    await app.behaviorApi.cellApi.clearContent({gridRanges: [range]});
+    await new Promise(resolve => setTimeout(resolve, 500));
+    out.afterValue = readCell();
+    out.ok = true;
+  } catch (e) {
+    out.error = String(e?.stack || e?.message || e);
+  }
+  return out;
+}
+"""
+
+
 MUTATE_ADD_JS = r"""
 async ({tableId, viewId, expectedFieldIds, expectedRecordIds, records}) => {
   const safeClone = (obj) => {
@@ -399,6 +534,7 @@ def launch_fixed_profile_browser(
     start_url: str,
     chrome_path: Optional[str],
     wait_seconds: float,
+    headless: bool = False,
 ) -> Dict[str, Any]:
     profile = resolve_profile_dir(profile_dir)
     profile.mkdir(parents=True, exist_ok=True)
@@ -408,6 +544,9 @@ def launch_fixed_profile_browser(
             "already_running": True,
             "cdp_url": cdp_url,
             "profile_dir": str(profile),
+            "headless_requested": headless,
+            "headless_applied": False,
+            "note": "existing CDP browser reused; --headless only applies when launching a new browser",
         }
 
     chrome = find_chrome(chrome_path)
@@ -415,8 +554,10 @@ def launch_fixed_profile_browser(
         chrome,
         f"--remote-debugging-port={cdp_port(cdp_url)}",
         f"--user-data-dir={profile}",
-        start_url,
     ]
+    if headless:
+        args.extend(["--headless=new", "--disable-gpu", "--window-size=1600,1000"])
+    args.append(start_url)
     creationflags = 0
     if os.name == "nt":
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -432,6 +573,7 @@ def launch_fixed_profile_browser(
                 "profile_dir": str(profile),
                 "chrome": chrome,
                 "start_url": start_url,
+                "headless": headless,
             }
         time.sleep(0.5)
     raise WebSmartsheetError(
@@ -441,6 +583,75 @@ def launch_fixed_profile_browser(
 
 def parse_csv(value: str) -> List[str]:
     return [part.strip() for part in value.split(",") if part.strip()]
+
+
+def column_name(col_index: int) -> str:
+    if col_index < 0:
+        raise WebSmartsheetError(f"invalid column index: {col_index}")
+    name = ""
+    col = col_index + 1
+    while col:
+        col, rem = divmod(col - 1, 26)
+        name = chr(ord("A") + rem) + name
+    return name
+
+
+def column_index(col_name: str) -> int:
+    token = col_name.strip().upper()
+    if not token or not token.isalpha():
+        raise WebSmartsheetError(f"invalid column name: {col_name}")
+    out = 0
+    for ch in token:
+        out = out * 26 + (ord(ch) - ord("A") + 1)
+    return out - 1
+
+
+def parse_cell_ref(cell: str) -> Tuple[int, int, str]:
+    token = cell.strip().upper()
+    letters = "".join(ch for ch in token if ch.isalpha())
+    digits = "".join(ch for ch in token if ch.isdigit())
+    if not letters or not digits or token != letters + digits:
+        raise WebSmartsheetError(f"invalid A1 cell reference: {cell}")
+    row_index = int(digits) - 1
+    col_index = column_index(letters)
+    if row_index < 0:
+        raise WebSmartsheetError(f"invalid row in cell reference: {cell}")
+    return row_index, col_index, f"{letters}{row_index + 1}"
+
+
+def sheet_cell_value(snapshot: Dict[str, Any], row_index: int, col_index: int) -> str:
+    values = snapshot.get("values") or []
+    if row_index >= len(values) or col_index >= len(values[row_index]):
+        raise WebSmartsheetError(
+            f"cell {column_name(col_index)}{row_index + 1} is outside "
+            f"{snapshot.get('rowCount')}x{snapshot.get('colCount')} sheet"
+        )
+    return str(values[row_index][col_index] or "")
+
+
+def diff_sheet_values(before: Dict[str, Any], after: Dict[str, Any]) -> List[Dict[str, Any]]:
+    before_values = before.get("values") or []
+    after_values = after.get("values") or []
+    rows = max(len(before_values), len(after_values))
+    cols = max(int(before.get("colCount") or 0), int(after.get("colCount") or 0))
+    diffs: List[Dict[str, Any]] = []
+    for row_index in range(rows):
+        before_row = before_values[row_index] if row_index < len(before_values) else []
+        after_row = after_values[row_index] if row_index < len(after_values) else []
+        for col_index in range(cols):
+            old = str(before_row[col_index] or "") if col_index < len(before_row) else ""
+            new = str(after_row[col_index] or "") if col_index < len(after_row) else ""
+            if old != new:
+                diffs.append(
+                    {
+                        "rowIndex": row_index,
+                        "colIndex": col_index,
+                        "cell": f"{column_name(col_index)}{row_index + 1}",
+                        "before": old,
+                        "after": new,
+                    }
+                )
+    return diffs
 
 
 def field_title_map(snapshot: Dict[str, Any]) -> Dict[str, str]:
@@ -609,6 +820,15 @@ async def get_page(playwright, cdp_url: str, url_fragment: str):
     raise WebSmartsheetError(f"target smartsheet page not found in CDP browser: {url_fragment}")
 
 
+async def get_sheet_page(playwright, cdp_url: str, url_fragment: str):
+    browser = await playwright.chromium.connect_over_cdp(cdp_url)
+    pages = [pg for ctx in browser.contexts for pg in ctx.pages]
+    for page in pages:
+        if "doc.weixin.qq.com/sheet" in (page.url or "") and url_fragment in (page.url or ""):
+            return browser, page
+    raise WebSmartsheetError(f"target ordinary sheet page not found in CDP browser: {url_fragment}")
+
+
 async def open_page(playwright, cdp_url: str, target_url: str, wait_seconds: float) -> Dict[str, Any]:
     browser = await playwright.chromium.connect_over_cdp(cdp_url)
     context = browser.contexts[0] if browser.contexts else await browser.new_context()
@@ -638,6 +858,20 @@ async def backup(page, table_id: str, view_id: str, out_dir: Path, label: str) -
     return path, snap
 
 
+async def capture_sheet_snapshot(page) -> Dict[str, Any]:
+    snap = await page.evaluate(SHEET_SNAPSHOT_JS)
+    if not snap.get("sheetId"):
+        raise WebSmartsheetError("ordinary sheet snapshot has no sheetId; check page state")
+    return snap
+
+
+async def sheet_backup(page, out_dir: Path, label: str) -> Tuple[Path, Dict[str, Any]]:
+    snap = await capture_sheet_snapshot(page)
+    path = backup_path(out_dir, label)
+    write_json_file(path, snap)
+    return path, snap
+
+
 def ensure_yes(args: argparse.Namespace) -> None:
     if not getattr(args, "yes", False):
         raise WebSmartsheetError("write operation requires --yes after explicit human confirmation")
@@ -651,6 +885,7 @@ def maybe_auto_start_browser(args: argparse.Namespace) -> Optional[Dict[str, Any
             args.start_url,
             args.chrome_path,
             args.wait_seconds,
+            getattr(args, "headless", False),
         )
     return None
 
@@ -662,6 +897,7 @@ async def cmd_ensure_browser(args: argparse.Namespace) -> Dict[str, Any]:
         args.start_url,
         args.chrome_path,
         args.wait_seconds,
+        getattr(args, "headless", False),
     )
 
 
@@ -691,6 +927,177 @@ async def cmd_snapshot(args: argparse.Namespace) -> Dict[str, Any]:
     if args.friendly:
         result["records"] = friendly_records(snap)
     return result
+
+
+def sheet_preview(snapshot: Dict[str, Any], max_rows: int, max_cols: int) -> List[List[str]]:
+    values = snapshot.get("values") or []
+    return [
+        [str(value or "") for value in row[:max_cols]]
+        for row in values[:max_rows]
+    ]
+
+
+async def cmd_sheet_snapshot(args: argparse.Namespace) -> Dict[str, Any]:
+    from playwright.async_api import async_playwright
+
+    browser_state = maybe_auto_start_browser(args)
+    async with async_playwright() as p:
+        _, page = await get_sheet_page(p, args.cdp_url, args.url_fragment)
+        await page.wait_for_function(
+            "window.SpreadsheetApp && window.SpreadsheetApp.workbook && window.SpreadsheetApp.workbook.activeSheet",
+            timeout=int(args.wait_seconds * 1000),
+        )
+        path, snap = await sheet_backup(page, Path(args.out_dir), args.label)
+    result = {
+        "ok": True,
+        "backup": str(path),
+        "title": snap.get("title"),
+        "sheet_id": snap.get("sheetId"),
+        "sheet_name": snap.get("sheetName"),
+        "row_count": snap.get("rowCount"),
+        "col_count": snap.get("colCount"),
+        "non_empty_count": snap.get("nonEmptyCount"),
+        "last_non_empty": snap.get("lastNonEmpty"),
+        "preview": sheet_preview(snap, args.preview_rows, args.preview_cols),
+    }
+    if browser_state:
+        result["browser"] = browser_state
+    return result
+
+
+async def cmd_sheet_set_cell(args: argparse.Namespace) -> Dict[str, Any]:
+    ensure_yes(args)
+    row_index, col_index, a1 = parse_cell_ref(args.cell)
+    from playwright.async_api import async_playwright
+
+    maybe_auto_start_browser(args)
+    async with async_playwright() as p:
+        _, page = await get_sheet_page(p, args.cdp_url, args.url_fragment)
+        await page.wait_for_function(
+            "window.SpreadsheetApp && window.SpreadsheetApp.workbook && window.SpreadsheetApp.workbook.activeSheet",
+            timeout=int(args.wait_seconds * 1000),
+        )
+        before_path, before = await sheet_backup(page, Path(args.out_dir), f"before-set-cell-{a1}")
+        current = sheet_cell_value(before, row_index, col_index)
+        if args.expect_current is not None and current != args.expect_current:
+            raise WebSmartsheetError(
+                f"{a1} current value mismatch: expected {args.expect_current!r}, got {current!r}; "
+                f"backup={before_path}"
+            )
+        if args.expect_current is None and current and not args.allow_overwrite:
+            raise WebSmartsheetError(
+                f"{a1} is not empty; refuse to overwrite without --expect-current or --allow-overwrite; "
+                f"current={current!r}, backup={before_path}"
+            )
+        if args.dry_run:
+            return {
+                "ok": True,
+                "dry_run": True,
+                "before_backup": str(before_path),
+                "cell": a1,
+                "current": current,
+                "new_value": args.value,
+            }
+        result = await page.evaluate(
+            SHEET_SET_CELL_JS,
+            {
+                "rowIndex": row_index,
+                "colIndex": col_index,
+                "value": args.value,
+                "expectedSheetId": before.get("sheetId"),
+            },
+        )
+        if not result.get("ok"):
+            raise WebSmartsheetError(result.get("error") or "sheet set cell failed")
+        await page.wait_for_timeout(int(args.write_wait_seconds * 1000))
+        after_path, after = await sheet_backup(page, Path(args.out_dir), f"after-set-cell-{a1}")
+    diffs = diff_sheet_values(before, after)
+    if not (
+        len(diffs) == 1
+        and diffs[0]["rowIndex"] == row_index
+        and diffs[0]["colIndex"] == col_index
+        and diffs[0]["after"] == args.value
+    ):
+        raise WebSmartsheetError(
+            "unexpected visible diff after sheet-set-cell: "
+            + json.dumps(diffs[:10], ensure_ascii=False)
+            + f"; before={before_path}; after={after_path}"
+        )
+    return {
+        "ok": True,
+        "cell": a1,
+        "before_value": current,
+        "after_value": args.value,
+        "before_backup": str(before_path),
+        "after_backup": str(after_path),
+        "diffs": diffs,
+    }
+
+
+async def cmd_sheet_clear_cell(args: argparse.Namespace) -> Dict[str, Any]:
+    ensure_yes(args)
+    row_index, col_index, a1 = parse_cell_ref(args.cell)
+    from playwright.async_api import async_playwright
+
+    maybe_auto_start_browser(args)
+    async with async_playwright() as p:
+        _, page = await get_sheet_page(p, args.cdp_url, args.url_fragment)
+        await page.wait_for_function(
+            "window.SpreadsheetApp && window.SpreadsheetApp.workbook && window.SpreadsheetApp.workbook.activeSheet",
+            timeout=int(args.wait_seconds * 1000),
+        )
+        before_path, before = await sheet_backup(page, Path(args.out_dir), f"before-clear-cell-{a1}")
+        current = sheet_cell_value(before, row_index, col_index)
+        if args.expect_current is not None and current != args.expect_current:
+            raise WebSmartsheetError(
+                f"{a1} current value mismatch: expected {args.expect_current!r}, got {current!r}; "
+                f"backup={before_path}"
+            )
+        if current and args.expect_current is None and not args.allow_clear_non_empty:
+            raise WebSmartsheetError(
+                f"{a1} is not empty; refuse to clear without --expect-current or --allow-clear-non-empty; "
+                f"current={current!r}, backup={before_path}"
+            )
+        if args.dry_run:
+            return {"ok": True, "dry_run": True, "before_backup": str(before_path), "cell": a1, "current": current}
+        result = await page.evaluate(
+            SHEET_CLEAR_CELL_JS,
+            {
+                "rowIndex": row_index,
+                "colIndex": col_index,
+                "expectedSheetId": before.get("sheetId"),
+            },
+        )
+        if not result.get("ok"):
+            raise WebSmartsheetError(result.get("error") or "sheet clear cell failed")
+        await page.wait_for_timeout(int(args.write_wait_seconds * 1000))
+        after_path, after = await sheet_backup(page, Path(args.out_dir), f"after-clear-cell-{a1}")
+    diffs = diff_sheet_values(before, after)
+    if current:
+        ok_diff = (
+            len(diffs) == 1
+            and diffs[0]["rowIndex"] == row_index
+            and diffs[0]["colIndex"] == col_index
+            and diffs[0]["before"] == current
+            and diffs[0]["after"] == ""
+        )
+    else:
+        ok_diff = len(diffs) == 0
+    if not ok_diff:
+        raise WebSmartsheetError(
+            "unexpected visible diff after sheet-clear-cell: "
+            + json.dumps(diffs[:10], ensure_ascii=False)
+            + f"; before={before_path}; after={after_path}"
+        )
+    return {
+        "ok": True,
+        "cell": a1,
+        "before_value": current,
+        "after_value": "",
+        "before_backup": str(before_path),
+        "after_backup": str(after_path),
+        "diffs": diffs,
+    }
 
 
 async def cmd_add(args: argparse.Namespace) -> Dict[str, Any]:
@@ -881,10 +1288,23 @@ def add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--chrome-path", default=None, help="Optional chrome.exe path")
     parser.add_argument("--start-url", default=START_URL_DEFAULT, help="URL to open when auto-starting Chrome")
     parser.add_argument("--wait-seconds", type=float, default=15.0, help="Seconds to wait for CDP after launching Chrome")
+    parser.add_argument("--headless", action="store_true", help="Launch Chrome in headless mode when auto-starting")
+
+
+def add_sheet_common(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--cdp-url", default=CDP_URL_DEFAULT, help="Chrome DevTools URL for the logged-in browser")
+    parser.add_argument("--url-fragment", required=True, help="Unique fragment of the target ordinary /sheet/ URL/doc id")
+    parser.add_argument("--out-dir", default=".tmp/sheet-web-backups")
+    parser.add_argument("--auto-start-browser", action="store_true", help="Start Chrome with the fixed profile if CDP is not active")
+    parser.add_argument("--profile-dir", default=PROFILE_DIR_DEFAULT, help="Fixed browser profile directory")
+    parser.add_argument("--chrome-path", default=None, help="Optional chrome.exe path")
+    parser.add_argument("--start-url", default=START_URL_DEFAULT, help="URL to open when auto-starting Chrome")
+    parser.add_argument("--wait-seconds", type=float, default=15.0, help="Seconds to wait for CDP/runtime")
+    parser.add_argument("--headless", action="store_true", help="Launch Chrome in headless mode when auto-starting")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Safe Web-runtime CRUD for Enterprise WeChat smartsheets")
+    parser = argparse.ArgumentParser(description="Safe Web-runtime CRUD for Enterprise WeChat smartsheets and ordinary sheets")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_browser = sub.add_parser("ensure-browser", help="Start or check the fixed-profile browser")
@@ -893,8 +1313,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_browser.add_argument("--chrome-path", default=None)
     p_browser.add_argument("--start-url", default=START_URL_DEFAULT)
     p_browser.add_argument("--wait-seconds", type=float, default=15.0)
+    p_browser.add_argument("--headless", action="store_true", help="Launch Chrome in headless mode")
 
-    p_open = sub.add_parser("open-page", help="Open a smartsheet URL in the fixed-profile browser")
+    p_open = sub.add_parser("open-page", help="Open a WeCom/Tencent Docs URL in the fixed-profile browser")
     p_open.add_argument("--cdp-url", default=CDP_URL_DEFAULT)
     p_open.add_argument("--target-url", required=True)
     p_open.add_argument("--auto-start-browser", action="store_true")
@@ -902,11 +1323,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_open.add_argument("--chrome-path", default=None)
     p_open.add_argument("--start-url", default=START_URL_DEFAULT)
     p_open.add_argument("--wait-seconds", type=float, default=20.0)
+    p_open.add_argument("--headless", action="store_true", help="Launch Chrome in headless mode when auto-starting")
 
     p_snapshot = sub.add_parser("snapshot", help="Read and back up current Web runtime data")
     add_common(p_snapshot)
     p_snapshot.add_argument("--label", default="snapshot")
     p_snapshot.add_argument("--friendly", action="store_true", help="Print friendly records in command output")
+
+    p_sheet_snapshot = sub.add_parser("sheet-snapshot", help="Read and back up an ordinary /sheet/ workbook grid")
+    add_sheet_common(p_sheet_snapshot)
+    p_sheet_snapshot.add_argument("--label", default="sheet-snapshot")
+    p_sheet_snapshot.add_argument("--preview-rows", type=int, default=15)
+    p_sheet_snapshot.add_argument("--preview-cols", type=int, default=12)
+
+    p_sheet_set = sub.add_parser("sheet-set-cell", help="Set one ordinary /sheet/ cell after mandatory backup")
+    add_sheet_common(p_sheet_set)
+    p_sheet_set.add_argument("--cell", required=True, help="A1 cell reference, for example Y195")
+    p_sheet_set.add_argument("--value", required=True)
+    p_sheet_set.add_argument("--expect-current", default=None, help="Expected current value before writing")
+    p_sheet_set.add_argument("--allow-overwrite", action="store_true", help="Allow overwriting a non-empty cell without --expect-current")
+    p_sheet_set.add_argument("--write-wait-seconds", type=float, default=2.0)
+    p_sheet_set.add_argument("--yes", action="store_true")
+    p_sheet_set.add_argument("--dry-run", action="store_true")
+
+    p_sheet_clear = sub.add_parser("sheet-clear-cell", help="Clear one ordinary /sheet/ cell after mandatory backup")
+    add_sheet_common(p_sheet_clear)
+    p_sheet_clear.add_argument("--cell", required=True, help="A1 cell reference, for example Y195")
+    p_sheet_clear.add_argument("--expect-current", default=None, help="Expected current value before clearing")
+    p_sheet_clear.add_argument("--allow-clear-non-empty", action="store_true", help="Allow clearing a non-empty cell without --expect-current")
+    p_sheet_clear.add_argument("--write-wait-seconds", type=float, default=2.0)
+    p_sheet_clear.add_argument("--yes", action="store_true")
+    p_sheet_clear.add_argument("--dry-run", action="store_true")
 
     p_add = sub.add_parser("add", help="Add records through Web runtime after mandatory backup")
     add_common(p_add)
@@ -947,6 +1394,12 @@ async def dispatch(args: argparse.Namespace) -> Dict[str, Any]:
         return await cmd_open_page(args)
     if args.command == "snapshot":
         return await cmd_snapshot(args)
+    if args.command == "sheet-snapshot":
+        return await cmd_sheet_snapshot(args)
+    if args.command == "sheet-set-cell":
+        return await cmd_sheet_set_cell(args)
+    if args.command == "sheet-clear-cell":
+        return await cmd_sheet_clear_cell(args)
     if args.command == "add":
         return await cmd_add(args)
     if args.command == "update":

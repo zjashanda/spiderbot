@@ -1,6 +1,6 @@
 # spiderbot
 
-"企业微信智能表格 Web 安全增删改查与讯飞数据迁移技能。Use when Codex needs to operate `doc.weixin.qq.com/smartsheet` through an already logged-in browser Web session only: read/snapshot records, back up online data, add rows, update cells, delete rows, add single-select options, verify changes with the page runtime, or migrate iFlytek/讯飞云+ `线上问题` data into a WeCom smartsheet by keyword/creator with dedupe. This skill intentionally excludes MCP, wedoc API write endpoints, and webhook write flows."
+"企业微信文档 Web 安全增删改查与讯飞数据迁移技能。Use when Codex needs to operate `doc.weixin.qq.com/smartsheet` through an already logged-in browser Web session only: read/snapshot records, back up online data, add rows, update cells, delete rows, add single-select options, verify changes with the page runtime, or migrate iFlytek/讯飞云+ `线上问题` data into a WeCom smartsheet by keyword/creator with dedupe. Also supports ordinary `doc.weixin.qq.com/sheet` read/snapshot and single-cell set/clear with mandatory backup. This skill intentionally excludes MCP, wedoc API write endpoints, and webhook write flows."
 
 ## Skill layout
 
@@ -33,6 +33,7 @@ Then restart Codex.
 - 不使用 MCP 写入、wedoc API 写入、外部表单 webhook、坐标点击、`Ctrl+A`、批量粘贴或右键坐标菜单。
 - 每次新增、修改、删除前必须先在线读取并保存备份；操作后必须再次在线读取并保存复核备份。
 - 删除默认只允许空记录；删除非空记录必须由用户明确说明目标 record_id，并在脚本中显式传 `--allow-non-empty`。
+- 普通 `/sheet/` 仅开放单元格级读写清空：`sheet-snapshot`、`sheet-set-cell`、`sheet-clear-cell`；暂不开放行列插入、行列删除或整表粘贴。
 - 若备份后的字段顺序或记录顺序在写入前发生变化，停止操作，不要强行执行。
 - 不把完整登录凭据、MCP apikey、webhook key 写入 `plan.md`、脚本参数示例或最终回复。
 - 迁移外部平台数据时，先按目标表的唯一字段（默认 `问题单ID`）去重；已有问题单默认跳过，不重复追加。
@@ -54,8 +55,8 @@ Then restart Codex.
 - 用固定 profile `.tmp\wecom-web-session` 打开目标智能表时，账号必须能访问目标文档。
 - 若要新增、修改、删除或新增单选项，企业微信文档里该账号必须有编辑权限。
 - 若页面要求登录或二维码过期，让用户用同一个固定 profile 扫码；不要换 profile。
-- 目标表字段应与迁移口径匹配，至少包含 `问题单ID`、`标题`、`状态`、`提出时间`、`完成时间`、`提出人`、`当前处理人`、`问题单链接`。
-- 不能使用普通 `/sheet/` 链接；当前稳定方案只支持企业微信 `/smartsheet/` 智能表格。
+- 智能表迁移目标必须使用 `/smartsheet/` 链接，字段应与迁移口径匹配，至少包含 `问题单ID`、`标题`、`状态`、`提出时间`、`完成时间`、`提出人`、`当前处理人`、`问题单链接`。
+- 普通 `/sheet/` 链接只能使用 `sheet-*` 命令做网格读取、单元格写入和单元格清空；不要把普通表当作智能表做记录级迁移。
 
 ### 讯飞平台权限和变量
 
@@ -128,6 +129,18 @@ python .\spiderbot\scripts\wecom_smartsheet_web.py ensure-browser `
   --start-url https://doc.weixin.qq.com/
 ```
 
+登录态已保存在固定 profile 后，可以无头启动，避免桌面出现浏览器窗口：
+
+```powershell
+python .\spiderbot\scripts\wecom_smartsheet_web.py ensure-browser `
+  --profile-dir .tmp\wecom-web-session `
+  --cdp-url http://127.0.0.1:9223 `
+  --start-url https://doc.weixin.qq.com/ `
+  --headless
+```
+
+无头模式只在“新启动浏览器”时生效；如果 `127.0.0.1:9223` 已有可见浏览器在运行，脚本会复用现有浏览器并提示 `headless_applied=false`。首次登录、登录过期或平台要求扫码时，仍需临时使用可见浏览器扫码。
+
 脚本会复用已运行的 `127.0.0.1:9223`；若未运行，则用固定 profile 启动 Chrome。不要新建随机 profile。不要删除 `.tmp\wecom-web-session`，除非用户明确要求清空登录态。若换机器或换目录，先说明会需要重新扫码。
 
 所有 `snapshot/add/update/delete` 也支持显式自动启动：
@@ -142,6 +155,7 @@ python .\spiderbot\scripts\wecom_smartsheet_web.py snapshot `
 ```
 
 仅在确认要使用该固定 profile 时传 `--auto-start-browser`；不要让脚本临时创建其他 profile。
+如需无头执行，给 `snapshot/add/update/delete/add-option/open-page/sheet-snapshot/sheet-set-cell/sheet-clear-cell` 同时传 `--headless`，但必须先确认没有同端口可见浏览器占用该 profile。
 
 推荐备份目录：
 
@@ -150,6 +164,48 @@ python .\spiderbot\scripts\wecom_smartsheet_web.py snapshot `
 ```
 
 详细输入格式见 `references/web-runtime-payloads.md`。
+
+## 普通 `/sheet/` 表格单元格操作
+
+普通表格走 `window.SpreadsheetApp` 运行时，已验证可在无头 Chrome 中读取 195x25 网格，并只对自造空白单元格完成写入、更新、清空、复核。普通表不具备智能表的字段/record_id 语义，默认只允许单元格级别操作。
+
+只读备份普通表：
+
+```powershell
+python .\spiderbot\scripts\wecom_smartsheet_web.py sheet-snapshot `
+  --auto-start-browser `
+  --profile-dir .tmp\wecom-web-session `
+  --url-fragment "e3_xxx" `
+  --headless
+```
+
+写入一个空白单元格；如果目标单元格非空，脚本会拒绝，除非显式传 `--expect-current` 或 `--allow-overwrite`：
+
+```powershell
+python .\spiderbot\scripts\wecom_smartsheet_web.py sheet-set-cell `
+  --auto-start-browser `
+  --profile-dir .tmp\wecom-web-session `
+  --url-fragment "e3_xxx" `
+  --cell X195 `
+  --value "SPIDERBOT_TEST" `
+  --yes `
+  --headless
+```
+
+清空自己刚写入的单元格；清空非空单元格时优先传 `--expect-current`，防止误删别人内容：
+
+```powershell
+python .\spiderbot\scripts\wecom_smartsheet_web.py sheet-clear-cell `
+  --auto-start-browser `
+  --profile-dir .tmp\wecom-web-session `
+  --url-fragment "e3_xxx" `
+  --cell X195 `
+  --expect-current "SPIDERBOT_TEST" `
+  --yes `
+  --headless
+```
+
+普通表每次写入都会保存 `before_backup` 和 `after_backup`，并校验可见差异只发生在目标单元格。不要使用普通表命令做行列删除、批量粘贴、坐标点击或 `Ctrl+A`。
 
 ## 讯飞线上问题迁移入口
 
@@ -181,7 +237,8 @@ python .\spiderbot\scripts\wecom_smartsheet_web.py snapshot `
 ```powershell
 python .\spiderbot\scripts\iflytek_to_wecom.py `
   --target-url "https://doc.weixin.qq.com/smartsheet/xxx?tab=HNP4QF&viewId=vBOLIW" `
-  --keyword chuni2
+  --keyword chuni2 `
+  --headless
 ```
 
 确认后追加缺失记录：

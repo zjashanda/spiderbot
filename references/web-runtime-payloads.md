@@ -9,7 +9,8 @@
 - 固定使用项目 profile：`.tmp\wecom-web-session`。不要临时更换 profile，否则可能需要重新扫码，且登录态/权限状态不一致。
 - 页面里 `ContainerApp.getDidEditable()` 为 `true`。
 - 企业微信账号必须对目标智能表有对应权限：读取用访问权限，新增/修改/删除/新增选项用编辑权限。
-- 目标链接必须是 `/smartsheet/`，最好携带 `tab` 和 `viewId`；普通 `/sheet/` 不走本方案。
+- 智能表目标链接必须是 `/smartsheet/`，最好携带 `tab` 和 `viewId`。
+- 普通 `/sheet/` 只走 `sheet-snapshot`、`sheet-set-cell`、`sheet-clear-cell`，仅支持网格读取和单元格级写入/清空，不支持记录级迁移或行列结构操作。
 - 讯飞迁移前，本机必须提前准备 `ixunfuser` 和 `ixunfpwd` 环境变量；不要把账号密码写入命令示例、plan 或结果文件。
 - 写入前必须有在线备份；写入后必须复核备份。没有备份就不要写入。
 
@@ -27,7 +28,8 @@
 
 ## 备份恢复原则
 
-- 备份目录：`.tmp\smartsheet-web-backups`。
+- 智能表备份目录：`.tmp\smartsheet-web-backups`。
+- 普通表备份目录：`.tmp\sheet-web-backups`。
 - 迁移计划目录：`.tmp\iflytek-wecom-migration\<时间戳>`。
 - 每次新增、修改、删除、新增单选项都要保留 `before_backup` 和 `after_backup`。
 - 恢复时基于 `before_backup` 生成反向 update，只恢复异常字段；不要整表覆盖。
@@ -45,13 +47,75 @@ python .\spiderbot\scripts\wecom_smartsheet_web.py ensure-browser `
   --start-url https://doc.weixin.qq.com/
 ```
 
-`snapshot/add/update/delete` 可加：
+`snapshot/add/update/delete/sheet-snapshot/sheet-set-cell/sheet-clear-cell` 可加：
 
 ```text
 --auto-start-browser --profile-dir .tmp\wecom-web-session
 ```
 
 这只会使用固定 profile，不应换成随机目录。
+
+如果登录态已经保存在固定 profile，可以加 `--headless` 新启动无头 Chrome：
+
+```powershell
+python .\spiderbot\scripts\wecom_smartsheet_web.py ensure-browser `
+  --profile-dir .tmp\wecom-web-session `
+  --cdp-url http://127.0.0.1:9223 `
+  --start-url https://doc.weixin.qq.com/ `
+  --headless
+```
+
+注意：`--headless` 只在 CDP 未运行、脚本需要新启动 Chrome 时生效；如果已有可见浏览器占用 `127.0.0.1:9223`，会复用现有浏览器，不能自动变成无头。
+
+## 普通 `/sheet/` 命令
+
+普通表没有智能表的字段 ID 和记录 ID，默认只允许单元格级别操作。每个写入命令都会先备份完整网格，写后再次备份，并校验可见差异只发生在目标单元格。
+
+只读：
+
+```powershell
+python .\spiderbot\scripts\wecom_smartsheet_web.py sheet-snapshot `
+  --auto-start-browser `
+  --profile-dir .tmp\wecom-web-session `
+  --url-fragment "e3_xxx" `
+  --headless
+```
+
+写入空白单元格：
+
+```powershell
+python .\spiderbot\scripts\wecom_smartsheet_web.py sheet-set-cell `
+  --auto-start-browser `
+  --profile-dir .tmp\wecom-web-session `
+  --url-fragment "e3_xxx" `
+  --cell X195 `
+  --value "SPIDERBOT_TEST" `
+  --yes `
+  --headless
+```
+
+更新非空单元格必须提供期望旧值，防止覆盖错目标：
+
+```powershell
+python .\spiderbot\scripts\wecom_smartsheet_web.py sheet-set-cell `
+  --url-fragment "e3_xxx" `
+  --cell X195 `
+  --expect-current "SPIDERBOT_TEST" `
+  --value "SPIDERBOT_TEST_UPDATED" `
+  --yes
+```
+
+清空自己写入的测试值：
+
+```powershell
+python .\spiderbot\scripts\wecom_smartsheet_web.py sheet-clear-cell `
+  --url-fragment "e3_xxx" `
+  --cell X195 `
+  --expect-current "SPIDERBOT_TEST_UPDATED" `
+  --yes
+```
+
+不开放普通表行列删除、整行插入、整表粘贴、坐标点击或快捷键批量操作。
 
 ## add 的 records-json
 

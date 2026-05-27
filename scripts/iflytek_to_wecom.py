@@ -360,6 +360,10 @@ def missing_select_options(snapshot: Dict[str, Any], specs: Iterable[Dict[str, A
 
 
 def invoke_wecom(args: argparse.Namespace, command_args: List[str]) -> Dict[str, Any]:
+    if getattr(args, "headless", False):
+        commands_with_auto_start = {"open-page", "snapshot", "add", "update", "delete", "add-option", "ensure-browser"}
+        if command_args and command_args[0] in commands_with_auto_start and "--headless" not in command_args:
+            command_args = [*command_args, "--headless"]
     return run_command([sys.executable, str(WECOM_SCRIPT), *command_args], cwd=Path.cwd())
 
 
@@ -432,6 +436,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--project", default="", help=f"讯飞项目名，默认 {DEFAULT_PROJECT} 或 ixunfproject")
     parser.add_argument("--profile-dir", default=DEFAULT_PROFILE_DIR)
     parser.add_argument("--cdp-url", default=DEFAULT_CDP_URL)
+    parser.add_argument("--headless", action="store_true", help="Use headless Chrome when the fixed-profile browser is auto-started")
     parser.add_argument("--timezone", default="Asia/Shanghai")
     parser.add_argument("--status-mode", choices=["fixed", "source", "empty"], default="fixed")
     parser.add_argument("--fixed-status", default="待处理")
